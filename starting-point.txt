@@ -1,0 +1,9 @@
+I’d like a tool that will look at my Humble Bundle account and my Steam account, then:
+
+- Catalog all the items I have purchased, including metadata like: title, publisher, etc
+
+- add any Steam codes to my account that have not been added to my Steam account
+
+- make a list of Steam codes that have not been redeemed (even if there are multiple copies) so I can share them with others
+
+- allow me to download any of the items that are: DRM-free software, audio files, video files, comic book files (PDF, CBZ, etc.)
