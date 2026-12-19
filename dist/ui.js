@@ -179,7 +179,7 @@ async function act(url) {
 async function redeem() {
   document.getElementById("confirm-batch").checked = false;
   syncConfirm();
-  await act("/api/redeem-next");
+  await act("/api/redeem-next?confirm=yes");
 }
 
 async function downloadItem(id) { await act("/api/download/" + encodeURIComponent(id)); }

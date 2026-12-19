@@ -3,19 +3,23 @@ import { exec } from "node:child_process";
 import { platform } from "node:os";
 import { existsSync, readFileSync } from "node:fs";
 import { CsvAuditWriter } from "./audit.js";
-import { openDb } from "./db.js";
-import { auditLogPath, ensureDataDir, isDemo } from "./paths.js";
+import { allItems, openDb } from "./db.js";
+import { isOfferedByDefault } from "./downloads.js";
+import { auditLogPath, downloadsDir, ensureDataDir, isDemo } from "./paths.js";
 import { finishLogin, openLogin, type Site } from "./login.js";
 import { buildState } from "./state.js";
 import { renderPage } from "./ui.js";
 import { demoDownload, demoRedeemBatch, demoReset, demoSync } from "./demo.js";
+import { loadCookieHeader, makeFetcher, syncHumble } from "./humble.js";
+import { downloadItems } from "./humble-download.js";
+import { SteamRedeemer } from "./steam-redeemer.js";
+import { runRedeemBatch } from "./redeem.js";
 
 /** Only the local machine can reach this server (task 6.3). */
 export const HOST = "127.0.0.1";
 export const PORT = Number(process.env.HUMBLE_SORT_PORT ?? 4823);
 
 const SITE_LABEL: Record<Site, string> = { humble: "Humble Bundle", steam: "Steam" };
-const NOT_BUILT = "Real sync is not built yet. Try the demo with: npm run demo";
 
 type Result = { ok: boolean; message: string };
 
@@ -29,12 +33,30 @@ function send(res: ServerResponse, status: number, type: string, body: string | 
   res.end(body);
 }
 
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
 export function startServer(): void {
   ensureDataDir();
   const db = openDb();
   const audit = new CsvAuditWriter(auditLogPath());
+  let busy = false;
 
-  async function route(method: string, url: string, res: ServerResponse): Promise<void> {
+  /** Runs one long action at a time, so two clicks cannot start two browsers or two downloads. */
+  async function exclusive(res: ServerResponse, run: () => Promise<Result>): Promise<void> {
+    if (busy) return json(res, 200, { ok: false, message: "Another action is still running. Wait for it to finish." } satisfies Result);
+    busy = true;
+    try {
+      return json(res, 200, await run());
+    } catch (err) {
+      return json(res, 200, { ok: false, message: errText(err) } satisfies Result);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function route(method: string, rawUrl: string, res: ServerResponse): Promise<void> {
+    const url = rawUrl.split("?")[0];
+    const query = new URLSearchParams(rawUrl.includes("?") ? rawUrl.split("?")[1] : "");
     const connect = url.match(/^\/api\/connect\/(humble|steam)$/);
     const finish = url.match(/^\/api\/finish\/(humble|steam)$/);
     const dl = url.match(/^\/api\/download\/([^/]+)$/);
@@ -57,41 +79,72 @@ export function startServer(): void {
 
     if (connect) {
       const site = connect[1] as Site;
-      try {
+      return exclusive(res, async () => {
         await openLogin(site);
-        return json(res, 200, { ok: true, message: `Login window opened for ${SITE_LABEL[site]}. Log in there, then click Done.` } satisfies Result);
-      } catch (err) {
-        return json(res, 200, { ok: false, message: `Could not open the login window: ${err instanceof Error ? err.message : String(err)}` } satisfies Result);
-      }
+        audit.write({ eventType: "login window opened", result: "success", message: SITE_LABEL[site] });
+        return { ok: true, message: `Login window opened for ${SITE_LABEL[site]}. Log in there, then click Done.` };
+      });
     }
     if (finish) {
       const site = finish[1] as Site;
-      try {
+      return exclusive(res, async () => {
         const count = await finishLogin(site);
-        return json(res, 200, { ok: true, message: `${SITE_LABEL[site]} connected (${count} cookies saved).` } satisfies Result);
-      } catch (err) {
-        return json(res, 200, { ok: false, message: err instanceof Error ? err.message : String(err) } satisfies Result);
-      }
+        audit.write({ eventType: "login connected", result: "success", message: `${SITE_LABEL[site]}, ${count} cookies` });
+        return { ok: true, message: `${SITE_LABEL[site]} connected (${count} cookies saved).` };
+      });
     }
     if (url === "/api/sync") {
-      if (!isDemo()) return json(res, 200, { ok: false, message: NOT_BUILT } satisfies Result);
-      const r = demoSync(db, audit);
-      return json(res, 200, { ok: true, message: `Synced ${r.items} items from ${r.orders} orders.` } satisfies Result);
+      return exclusive(res, async () => {
+        if (isDemo()) {
+          const r = demoSync(db, audit);
+          return { ok: true, message: `Synced ${r.items} items from ${r.orders} orders.` };
+        }
+        const r = await syncHumble(db, audit, makeFetcher(loadCookieHeader()));
+        const parts = [`Added ${r.orders} orders (${r.items} items). ${r.skipped} orders were already in your catalog.`];
+        if (r.steamKeyEntries > 0) parts.push(`Found ${r.steamKeyEntries} Steam key entries; importing keys is not built yet.`);
+        if (r.problem) parts.push(r.problem);
+        return { ok: !r.problem, message: parts.join(" ") };
+      });
     }
     if (url === "/api/redeem-next") {
-      if (!isDemo()) return json(res, 200, { ok: false, message: NOT_BUILT } satisfies Result);
-      const r = demoRedeemBatch(db, audit);
-      return json(res, 200, { ok: true, message: `${r.message} Redeemed ${r.redeemed}, failed ${r.failed}, pending ${r.pending}.` } satisfies Result);
+      if (query.get("confirm") !== "yes") {
+        return json(res, 200, { ok: false, message: "Tick the confirm box before redeeming a batch." } satisfies Result);
+      }
+      return exclusive(res, async () => {
+        if (isDemo()) {
+          const r = demoRedeemBatch(db, audit);
+          return { ok: true, message: `${r.message} Redeemed ${r.redeemed}, failed ${r.failed}, pending ${r.pending}.` };
+        }
+        const redeemer = await SteamRedeemer.open();
+        const r = await runRedeemBatch(db, audit, redeemer);
+        return { ok: !r.stopped, message: `${r.message} Redeemed ${r.redeemed}, failed ${r.failed}, pending ${r.pending}.` };
+      });
     }
     if (url === "/api/download-all") {
-      if (!isDemo()) return json(res, 200, { ok: false, message: NOT_BUILT } satisfies Result);
-      const r = await demoDownload(db, audit);
-      return json(res, 200, { ok: true, message: `Downloaded ${r.downloaded}, skipped ${r.skipped} already complete, failed ${r.failed}.` } satisfies Result);
+      return exclusive(res, async () => {
+        if (isDemo()) {
+          const r = await demoDownload(db, audit);
+          return { ok: r.failed === 0, message: `Downloaded ${r.downloaded}, skipped ${r.skipped} already complete, failed ${r.failed}.` };
+        }
+        const cookie = loadCookieHeader();
+        const items = allItems(db).filter((i) => i.filename !== "" && isOfferedByDefault(i.fileType));
+        const r = await downloadItems(items, downloadsDir(), audit, makeFetcher(cookie), cookie);
+        return { ok: r.failed === 0, message: `Downloaded ${r.downloaded}, skipped ${r.skipped} already complete, failed ${r.failed}.` };
+      });
     }
     if (dl) {
-      if (!isDemo()) return json(res, 200, { ok: false, message: NOT_BUILT } satisfies Result);
-      const r = await demoDownload(db, audit, decodeURIComponent(dl[1]));
-      return json(res, 200, { ok: r.failed === 0, message: r.downloaded ? "Downloaded." : r.skipped ? "That file is already downloaded." : "Download failed." } satisfies Result);
+      const id = decodeURIComponent(dl[1]);
+      return exclusive(res, async () => {
+        if (isDemo()) {
+          const r = await demoDownload(db, audit, id);
+          return { ok: r.failed === 0, message: r.downloaded ? "Downloaded." : r.skipped ? "That file is already downloaded." : "Download failed." };
+        }
+        const cookie = loadCookieHeader();
+        const items = allItems(db).filter((i) => i.id === id && i.filename !== "");
+        if (items.length === 0) return { ok: false, message: "That item has no downloadable file." };
+        const r = await downloadItems(items, downloadsDir(), audit, makeFetcher(cookie), cookie);
+        return { ok: r.failed === 0, message: r.downloaded ? "Downloaded." : r.skipped ? "That file is already downloaded." : "Download failed." };
+      });
     }
     if (url === "/api/demo/reset") {
       if (!isDemo()) return json(res, 200, { ok: false, message: "Reset is only available in demo mode." } satisfies Result);
@@ -103,7 +156,7 @@ export function startServer(): void {
 
   const server = createServer((req, res) => {
     route(req.method ?? "GET", req.url ?? "/", res).catch((err) => {
-      json(res, 500, { ok: false, message: String(err) });
+      json(res, 500, { ok: false, message: errText(err) });
     });
   });
   server.on("error", (err: NodeJS.ErrnoException) => {

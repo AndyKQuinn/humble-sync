@@ -7,24 +7,24 @@
 
 ## 2. Login
 
-- [ ] 2.1 Implement login window for Humble and capture cookies
+- [x] 2.1 Implement login window for Humble and capture cookies
 - [ ] 2.2 Implement login window for Steam and capture cookies
 - [x] 2.3 Store cookies in per-user data folder only
-- [ ] 2.4 Detect expired sessions and prompt reconnect
+- [x] 2.4 Detect expired sessions and prompt reconnect
 
 ## 3. Humble catalog
 
-- [ ] 3.1 Read all orders and items from Humble with the stored session
-- [ ] 3.2 Store items with title, publisher, type, and download availability
-- [ ] 3.3 Save progress per order and resume interrupted syncs
-- [ ] 3.4 Implement incremental sync
+- [x] 3.1 Read all orders and items from Humble with the stored session
+- [x] 3.2 Store items with title, publisher, type, and download availability
+- [x] 3.3 Save progress per order and resume interrupted syncs
+- [x] 3.4 Implement incremental sync
 
 ## 4. Steam key redemption
 
 - [ ] 4.1 Identify Humble Steam keys in the catalog and mark their state
-- [ ] 4.2 Implement batch redemption of up to 15 keys in the logged-in Steam window
-- [ ] 4.3 Require user confirmation before each batch
-- [ ] 4.4 Stop on throttle message, keep remaining keys pending, and show cooldown
+- [x] 4.2 Implement batch redemption of up to 15 keys in the logged-in Steam window
+- [x] 4.3 Require user confirmation before each batch
+- [x] 4.4 Stop on throttle message, keep remaining keys pending, and show cooldown
 - [x] 4.5 Implement list of unredeemed keys including duplicates
 
 ## 5. Downloads
@@ -50,7 +50,7 @@
 ## 8. Audit log
 
 - [x] 8.1 Create audit log CSV in the per-user data folder with a header row
-- [ ] 8.2 Append a row for each login, catalog, redemption, and download event
+- [x] 8.2 Append a row for each login, catalog, redemption, and download event
 - [x] 8.3 Mask Steam keys to the last 4 characters before writing
 - [ ] 8.4 Verify the CSV imports cleanly into Google Sheets
 - [x] 8.5 Add an "Open audit log" link to the local web page
