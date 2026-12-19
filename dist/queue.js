@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { folderFor } from "./downloads.js";
 /**
  * Runs `worker` over `items` with a fixed number of parallel workers.
@@ -41,5 +41,7 @@ export function isComplete(path, expectedSize) {
 }
 /** Where a download is saved: <chosen folder>/<Games|Audio|Video|Comics|Other>/<filename> (task 5.3). */
 export function targetPath(downloadRoot, fileType, filename) {
-    return join(downloadRoot, folderFor(fileType), filename);
+    // Humble file names can include a folder (e.g. "studio/game.zip"). Keep only the last part so nothing is written outside the folder.
+    const name = basename(filename);
+    return join(downloadRoot, folderFor(fileType), name === ".." || name === "." || name === "" ? "_" : name);
 }

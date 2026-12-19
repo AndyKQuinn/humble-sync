@@ -24,6 +24,8 @@ export interface SyncSummary {
   items: number;
   skipped: number;
   steamKeyEntries: number;
+  /** files found on item pages (new library sync) */
+  files?: number;
   problem?: string;
 }
 

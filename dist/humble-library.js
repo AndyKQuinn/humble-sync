@@ -1,7 +1,8 @@
 import { upsertItem, upsertOrder } from "./db.js";
 import { isLoginOpen, launchProfile } from "./login.js";
 import { dataDir } from "./paths.js";
-import { SessionExpiredError } from "./humble.js";
+import { SessionExpiredError, extOf, loadCookieHeader } from "./humble.js";
+import { fetchContentFiles } from "./humble-content.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 /**
@@ -46,7 +47,7 @@ export function parseLibrary(entries) {
             steamKeyEntries++;
         items.push({
             id, orderKey, title: str(e.title) || "Untitled", publisher: "",
-            itemType: type === "steam" ? "game" : type === "download_drm_free" ? "other" : type || "other",
+            itemType: type === "steam" ? "steam" : type === "download_drm_free" ? "download" : type || "other",
             fileType: "",
         });
     }
@@ -109,17 +110,52 @@ export async function replayPage(page, got, n) {
     }, { headers: got.headers, form: got.form, n });
     return parseLibraryResponse(text)?.results ?? [];
 }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** The listing, plus each downloadable entry's file list from its item page (read-only). */
+export async function fetchLibraryData() {
+    const entries = await fetchLibraryEntries();
+    const files = new Map();
+    let pageFailures = 0;
+    const cookie = loadCookieHeader();
+    for (const e of entries) {
+        if (e.type !== "download_drm_free")
+            continue;
+        try {
+            files.set(e.id, await fetchContentFiles(e.id, cookie));
+        }
+        catch (err) {
+            if (err instanceof Error && /did not accept/.test(err.message))
+                throw new SessionExpiredError(err.message);
+            pageFailures++;
+        }
+        await wait(300);
+    }
+    return { entries, files, pageFailures };
+}
 /** Writes the library into the catalog. Safe to run again: existing items are updated, not duplicated. */
-export function saveLibrary(db, audit, entries) {
+export function saveLibrary(db, audit, entries, files = new Map()) {
     const parsed = parseLibrary(entries);
     const now = new Date().toISOString();
+    let fileCount = 0;
     db.exec("BEGIN");
     try {
         for (const [orderKey, name] of parsed.bundles)
             upsertOrder(db, orderKey, now, name);
         for (const item of parsed.items) {
-            upsertItem(db, item);
-            audit.write({ eventType: "catalog item seen", itemId: item.id, title: item.title, itemType: item.itemType, result: "success" });
+            const found = files.get(item.id) ?? [];
+            if (found.length === 0) {
+                upsertItem(db, item);
+                audit.write({ eventType: "catalog item seen", itemId: item.id, title: item.title, itemType: item.itemType, result: "success" });
+                continue;
+            }
+            // One catalog row per file, and drop the placeholder row an earlier sync made for this entry.
+            db.prepare("DELETE FROM items WHERE id = ?").run(item.id);
+            for (const f of found) {
+                const fileItem = { ...item, id: item.id + ":" + f.filename, filename: f.filename, fileType: extOf(f.filename), size: f.size };
+                upsertItem(db, fileItem);
+                fileCount++;
+                audit.write({ eventType: "catalog item seen", itemId: fileItem.id, title: item.title, itemType: item.itemType, result: "success", message: f.label + " " + f.size + " bytes" });
+            }
         }
         db.exec("COMMIT");
     }
@@ -127,18 +163,22 @@ export function saveLibrary(db, audit, entries) {
         db.exec("ROLLBACK");
         throw e;
     }
-    return { orders: parsed.bundles.size, items: parsed.items.length, skipped: 0, steamKeyEntries: parsed.steamKeyEntries };
+    return { orders: parsed.bundles.size, items: parsed.items.length, skipped: 0, steamKeyEntries: parsed.steamKeyEntries, files: fileCount };
 }
-export async function syncHumbleLibrary(db, audit, fetchEntries = fetchLibraryEntries) {
-    let entries;
+export async function syncHumbleLibrary(db, audit, fetchData = fetchLibraryData) {
+    const none = { orders: 0, items: 0, skipped: 0, steamKeyEntries: 0 };
+    let data;
     try {
-        entries = await fetchEntries();
+        data = await fetchData();
     }
     catch (e) {
-        return { orders: 0, items: 0, skipped: 0, steamKeyEntries: 0, problem: e instanceof Error ? e.message : String(e) };
+        return { ...none, problem: e instanceof Error ? e.message : String(e) };
     }
-    if (entries.length === 0) {
-        return { orders: 0, items: 0, skipped: 0, steamKeyEntries: 0, problem: "Humble's library came back empty. Check that Connect Humble is logged in to the account that owns your games." };
+    if (data.entries.length === 0) {
+        return { ...none, problem: "Humble's library came back empty. Check that Connect Humble is logged in to the account that owns your games." };
     }
-    return saveLibrary(db, audit, entries);
+    const summary = saveLibrary(db, audit, data.entries, data.files);
+    if (data.pageFailures > 0)
+        summary.problem = data.pageFailures + " item page(s) could not be read, so their files are missing. Run Sync library again.";
+    return summary;
 }

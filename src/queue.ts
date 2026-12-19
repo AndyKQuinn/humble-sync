@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { folderFor } from "./downloads.js";
 
 export interface QueueOptions {
@@ -61,5 +61,7 @@ export function isComplete(path: string, expectedSize: number): boolean {
 
 /** Where a download is saved: <chosen folder>/<Games|Audio|Video|Comics|Other>/<filename> (task 5.3). */
 export function targetPath(downloadRoot: string, fileType: string, filename: string): string {
-  return join(downloadRoot, folderFor(fileType), filename);
+  // Humble file names can include a folder (e.g. "studio/game.zip"). Keep only the last part so nothing is written outside the folder.
+  const name = basename(filename);
+  return join(downloadRoot, folderFor(fileType), name === ".." || name === "." || name === "" ? "_" : name);
 }

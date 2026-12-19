@@ -2,8 +2,11 @@ import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync 
 import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { fetchContentFiles } from "./humble-content.js";
 import { targetPath, isComplete, runQueue } from "./queue.js";
-export const defaultFileFetch = (url, cookie) => fetch(url, { headers: { cookie }, redirect: "manual" }).then((res) => {
+export const defaultFileFetch = (url, cookie) => 
+// Signed links need no login. With an empty cookie none is sent, so Humble cookies never go to the file host.
+fetch(url, { headers: cookie ? { cookie } : {}, redirect: cookie ? "manual" : "follow" }).then((res) => {
     if (!res.ok || !res.body)
         throw new Error(`HTTP ${res.status}`);
     return res;
@@ -21,6 +24,27 @@ export function findFileUrl(order, filename) {
     }
     return undefined;
 }
+/** Resolves signed links by reading each item's page once (the new library). Links expire, so this runs at download time. */
+export function makeContentResolver(cookie, read = fetchContentFiles, 
+/** Asks Humble to create the signed links (see humble-primer.ts) when the page has none yet. */
+prime) {
+    const pages = new Map();
+    async function load(entryId) {
+        let files = await read(entryId, cookie);
+        if (prime && files.some((f) => !f.url)) {
+            await prime(entryId);
+            files = await read(entryId, cookie);
+        }
+        return files;
+    }
+    return async (item) => {
+        const entryId = item.id.split(":")[0];
+        if (!pages.has(entryId))
+            pages.set(entryId, load(entryId));
+        return (await pages.get(entryId)).find((f) => f.filename === item.filename)?.url;
+    };
+}
+/** Old order-API flow, kept for the tests and any order-shaped data. */
 export async function downloadItems(items, root, audit, fetcher, cookie, fileFetch = defaultFileFetch) {
     const orderCache = new Map();
     const getOrder = (gk) => {
@@ -28,6 +52,9 @@ export async function downloadItems(items, root, audit, fetcher, cookie, fileFet
             orderCache.set(gk, fetcher(`/api/v1/order/${encodeURIComponent(gk)}?all_tpkds=true`));
         return orderCache.get(gk);
     };
+    return downloadItemsWith(items, root, audit, async (item) => findFileUrl(await getOrder(item.orderKey), item.filename), cookie, fileFetch);
+}
+export async function downloadItemsWith(items, root, audit, resolveUrl, fileCookie, fileFetch = defaultFileFetch) {
     let skipped = 0;
     const todo = [];
     for (const item of items) {
@@ -42,12 +69,12 @@ export async function downloadItems(items, root, audit, fetcher, cookie, fileFet
     }
     const results = await runQueue(todo, async ({ item, path }) => {
         audit.write({ eventType: "download started", itemId: item.id, title: item.title, path });
-        const url = findFileUrl(await getOrder(item.orderKey), item.filename);
+        const url = await resolveUrl(item);
         if (!url)
             throw new Error("Humble no longer lists this file");
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
         const part = path + ".part";
-        const res = await fileFetch(url, cookie);
+        const res = await fileFetch(url, fileCookie);
         try {
             await pipeline(Readable.fromWeb(res.body), createWriteStream(part));
             if (item.size > 0 && statSync(part).size !== item.size)
