@@ -10,7 +10,8 @@ import { finishLogin, openLogin } from "./login.js";
 import { buildState } from "./state.js";
 import { renderPage } from "./ui.js";
 import { demoDownload, demoRedeemBatch, demoReset, demoSync } from "./demo.js";
-import { loadCookieHeader, makeFetcher, syncHumble } from "./humble.js";
+import { loadCookieHeader, makeFetcher } from "./humble.js";
+import { syncHumbleLibrary } from "./humble-library.js";
 import { downloadItems } from "./humble-download.js";
 import { SteamRedeemer } from "./steam-redeemer.js";
 import { runRedeemBatch } from "./redeem.js";
@@ -91,7 +92,7 @@ export function startServer() {
                     const r = demoSync(db, audit);
                     return { ok: true, message: `Synced ${r.items} items from ${r.orders} orders.` };
                 }
-                const r = await syncHumble(db, audit, makeFetcher(loadCookieHeader()));
+                const r = await syncHumbleLibrary(db, audit);
                 const parts = [`Added ${r.orders} orders (${r.items} items). ${r.skipped} orders were already in your catalog.`];
                 if (r.steamKeyEntries > 0)
                     parts.push(`Found ${r.steamKeyEntries} Steam key entries; importing keys is not built yet.`);

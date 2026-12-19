@@ -1,8 +1,8 @@
-import { chromium, type BrowserContext, type Page } from "playwright";
+import { type BrowserContext, type Page } from "playwright";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { dataDir } from "./paths.js";
-import { isLoginOpen } from "./login.js";
+import { isLoginOpen, launchProfile } from "./login.js";
 import type { KeyRedeemer } from "./redeem.js";
 import type { KeyResult } from "./steam.js";
 
@@ -26,9 +26,7 @@ export class SteamRedeemer implements KeyRedeemer {
     if (isLoginOpen("steam")) throw new Error("Close the Steam login window (click Done logging in) before redeeming.");
     const profile = join(dataDir(), "profiles", "steam");
     mkdirSync(profile, { recursive: true, mode: 0o700 });
-    const context = await chromium.launchPersistentContext(profile, {
-      headless: process.env.HUMBLE_SORT_HEADLESS === "1",
-    });
+    const context = await launchProfile(profile);
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(REGISTER_URL);
     if (page.url().includes("/login")) {

@@ -21,6 +21,10 @@ export function openDb(path = join(ensureDataDir(), "humble-sort.db")) {
     filename TEXT NOT NULL DEFAULT '',
     size INTEGER NOT NULL DEFAULT 0
   );`);
+    // Older databases predate bundle_name, and CREATE TABLE IF NOT EXISTS never adds columns to an existing table.
+    const cols = db.prepare("PRAGMA table_info(orders)").all().map((c) => c.name);
+    if (!cols.includes("bundle_name"))
+        db.exec("ALTER TABLE orders ADD COLUMN bundle_name TEXT NOT NULL DEFAULT ''");
     return db;
 }
 export function upsertOrder(db, orderKey, syncedAt, bundleName) {

@@ -1,8 +1,7 @@
-import { chromium } from "playwright";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { dataDir } from "./paths.js";
-import { isLoginOpen } from "./login.js";
+import { isLoginOpen, launchProfile } from "./login.js";
 const REGISTER_URL = "https://store.steampowered.com/account/registerkey";
 /** Sorts Steam's page text into our result types. Wording is unverified; unknown text stops the batch. */
 export function classifySteamText(text) {
@@ -30,9 +29,7 @@ export class SteamRedeemer {
             throw new Error("Close the Steam login window (click Done logging in) before redeeming.");
         const profile = join(dataDir(), "profiles", "steam");
         mkdirSync(profile, { recursive: true, mode: 0o700 });
-        const context = await chromium.launchPersistentContext(profile, {
-            headless: process.env.HUMBLE_SORT_HEADLESS === "1",
-        });
+        const context = await launchProfile(profile);
         const page = context.pages()[0] ?? (await context.newPage());
         await page.goto(REGISTER_URL);
         if (page.url().includes("/login")) {
